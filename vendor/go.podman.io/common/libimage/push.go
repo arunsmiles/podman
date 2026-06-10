@@ -9,12 +9,14 @@ import (
 
 	"github.com/sirupsen/logrus"
 	"go.podman.io/common/pkg/config"
+	dockerTransport "go.podman.io/image/v5/docker"
 	dockerArchiveTransport "go.podman.io/image/v5/docker/archive"
 	dockerDaemonTransport "go.podman.io/image/v5/docker/daemon"
 	"go.podman.io/image/v5/docker/reference"
 	"go.podman.io/image/v5/manifest"
 	compressiontypes "go.podman.io/image/v5/pkg/compression/types"
 	"go.podman.io/image/v5/transports/alltransports"
+	"go.podman.io/storage"
 )
 
 // PushOptions allows for customizing image pushes.
@@ -125,5 +127,58 @@ func (r *Runtime) Push(ctx context.Context, source, destination string, options 
 
 	defer c.Close()
 
-	return c.Copy(ctx, srcRef, destRef)
+	manifestBytes, err := c.Copy(ctx, srcRef, destRef)
+	if err != nil {
+		return nil, err
+	}
+
+	// When pushing to a registry, the manifest that ends up on the remote
+	// can differ from the local one (e.g. due to compression or format
+	// conversion), so the registry-side digest would otherwise be unknown
+	// locally.  Record the digest of the pushed manifest so that the local
+	// image reflects the digest the registry reports, like Docker does.
+	// This only affects images that are actually pushed to a registry.
+	// See: https://github.com/containers/podman/issues/14779
+	if destRef.Transport().Name() == dockerTransport.Transport.Name() {
+		if err := r.recordPushedManifest(image, manifestBytes); err != nil {
+			logrus.Errorf("Recording digest of pushed image %q: %v", destination, err)
+		}
+	}
+
+	return manifestBytes, nil
+}
+
+// recordPushedManifest records the digest of a just-pushed manifest in the
+// image's local storage.  The manifest that ends up on a registry can differ
+// from any locally known representation (e.g. due to compression or format
+// conversion), so without recording it there would be no way to correlate the
+// local image with the one on the registry.
+//
+// Two things are recorded:
+//   - The manifest itself, keyed by its digest.  This adds the digest to the
+//     image's Digests, so it shows up in RepoDigests and the image becomes
+//     resolvable locally by that digest.
+//   - The digest as the image's most-recently-pushed digest, so that podman's
+//     image listing and inspection can surface it as the image's digest,
+//     matching what the registry reports (see RecordedPushDigest).
+func (r *Runtime) recordPushedManifest(image *Image, manifestBytes []byte) error {
+	manifestDigest, err := manifest.Digest(manifestBytes)
+	if err != nil {
+		return err
+	}
+	if !image.hasDigest(manifestDigest) {
+		key := storage.ImageDigestManifestBigDataNamePrefix + "-" + manifestDigest.String()
+		if err := r.store.SetImageBigData(image.ID(), key, manifestBytes, manifest.Digest); err != nil {
+			return err
+		}
+	}
+	// Remember the most recently pushed digest.  Storing it under a
+	// non-manifest key keeps it out of the image's Digests list while still
+	// letting us read it back.
+	if err := r.store.SetImageBigData(image.ID(), recordedPushDigestKey, []byte(manifestDigest.String()), nil); err != nil {
+		return err
+	}
+	// Refresh the cached storage image so that callers immediately observe
+	// the newly recorded digest (e.g. via RepoDigests or RecordedPushDigest).
+	return image.reload()
 }

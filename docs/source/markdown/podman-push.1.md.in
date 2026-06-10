@@ -15,6 +15,17 @@ destination.
 ## Image storage
 Images are pushed from those stored in local image storage.
 
+When pushing to a container registry, the manifest that is uploaded can differ
+from the local representation (for example because the image is compressed
+during the push), so the registry may report a different digest than the one
+the image originally had locally. After a successful push to a registry, Podman
+records the digest reported by the registry, so that `podman image inspect` and
+`podman images --digests` show the registry's digest and the image becomes
+resolvable locally by that digest (it is added to the image's `RepoDigests`).
+Only images that are pushed to a registry are affected. When the same image is
+pushed more than once (for example to multiple registries, or with different
+compression), the most recently pushed digest is the one reflected locally.
+
 ## DESTINATION
 
  DESTINATION is the location the container image is pushed to. It supports all transports from `containers-transports(5)`. If no transport is specified, the `docker` (i.e., container registry) transport is used.  For remote clients, including Mac and Windows (excluding WSL2) machines, `docker` is the only supported transport.

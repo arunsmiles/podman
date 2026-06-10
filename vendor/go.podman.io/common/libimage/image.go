@@ -177,6 +177,31 @@ func (i *Image) hasDigest(wantedDigest digest.Digest) bool {
 	return slices.Contains(i.Digests(), wantedDigest)
 }
 
+// recordedPushDigestKey is the big-data key under which the digest of the most
+// recently pushed manifest is stored (see Runtime.recordPushedManifest).  It
+// must not start with the manifest big-data prefix so that it does not get
+// counted as one of the image's manifests.
+const recordedPushDigestKey = "libimage-recorded-push-digest"
+
+// RecordedPushDigest returns the digest of the manifest that was most recently
+// pushed to a registry for this image, or the empty digest if the image has
+// never been pushed.  The pushed manifest can differ from the local one (e.g.
+// due to compression), so this is the digest the registry reports.
+func (i *Image) RecordedPushDigest() (digest.Digest, error) {
+	if !slices.Contains(i.storageImage.BigDataNames, recordedPushDigestKey) {
+		return "", nil
+	}
+	data, err := i.runtime.store.ImageBigData(i.ID(), recordedPushDigestKey)
+	if err != nil {
+		return "", err
+	}
+	recorded, err := digest.Parse(string(data))
+	if err != nil {
+		return "", fmt.Errorf("parsing recorded push digest %q for image %s: %w", string(data), i.ID(), err)
+	}
+	return recorded, nil
+}
+
 // containsDigestPrefix returns whether the specified value matches any digest of the
 // image. It checks for the prefix and not a full match.
 func (i *Image) containsDigestPrefix(wantedDigestPrefix string) bool {

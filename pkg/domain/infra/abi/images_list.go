@@ -46,11 +46,22 @@ func (ir *ImageEngine) List(ctx context.Context, opts entities.ImageListOptions)
 				parentID = img.ListData.Parent.ID()
 			}
 
+			// If the image was pushed to a registry, prefer the digest the
+			// registry reported (which can differ from the local one due to
+			// compression) so that `podman images --digests` matches the
+			// remote.
+			displayDigest := img.Digest()
+			if pushedDigest, err := img.RecordedPushDigest(); err != nil {
+				return nil, fmt.Errorf("getting recorded push digest from image %q: %w", img.ID(), err)
+			} else if pushedDigest != "" {
+				displayDigest = pushedDigest
+			}
+
 			s := &entities.ImageSummary{
 				ID:          img.ID(),
 				Created:     img.Created().Unix(),
 				Dangling:    isDangling,
-				Digest:      string(img.Digest()),
+				Digest:      string(displayDigest),
 				RepoDigests: repoDigests,
 				History:     img.NamesHistory(),
 				Names:       img.Names(),

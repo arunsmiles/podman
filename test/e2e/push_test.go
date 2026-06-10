@@ -341,6 +341,76 @@ var _ = Describe("Podman push", func() {
 		}
 	})
 
+	It("podman push makes the local digest match the registry", func() {
+		// Regression test for https://github.com/containers/podman/issues/14779
+		// The manifest that ends up on the registry can differ from the local
+		// one (e.g. due to compression).  After a push, the local image's
+		// digest (as shown by `podman images --digests` and `podman image
+		// inspect`) and its RepoDigests must reflect the registry's digest.
+		if podmanTest.Host.Arch == "ppc64le" {
+			Skip("No registry image for ppc64le")
+		}
+		if isRootless() {
+			err := podmanTest.RestoreArtifact(REGISTRY_IMAGE)
+			Expect(err).ToNot(HaveOccurred())
+		}
+		lock := GetPortLock("5009")
+		defer lock.Unlock()
+		session := podmanTest.Podman([]string{"run", "-d", "--name", "registry", "-p", "5009:5000", REGISTRY_IMAGE, "/entrypoint.sh", "/etc/docker/registry/config.yml"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitCleanly())
+
+		if !WaitContainerReady(podmanTest, "registry", "listening on", 20, 1) {
+			Skip("Cannot start docker registry.")
+		}
+
+		// Tag the image with the destination repository, mirroring the
+		// reported "build, tag, push" workflow.
+		imageRef := "localhost:5009/digest-test"
+		tag := podmanTest.Podman([]string{"tag", ALPINE, imageRef})
+		tag.WaitWithDefaultTimeout()
+		Expect(tag).Should(ExitCleanly())
+
+		// Capture the local digest before the push so we can prove it changes.
+		preInspect := podmanTest.Podman([]string{"image", "inspect", "--format={{.Digest}}", imageRef})
+		preInspect.WaitWithDefaultTimeout()
+		Expect(preInspect).Should(ExitCleanly())
+		localDigest := preInspect.OutputToString()
+
+		// Force a compression that differs from the local representation so
+		// that the registry computes a different digest.
+		digestFile := filepath.Join(podmanTest.TempDir, "pushed-digest.txt")
+		push := podmanTest.Podman([]string{"push", "-q", "--tls-verify=false", "--remove-signatures", "--compression-format=zstd", "--digestfile=" + digestFile, imageRef})
+		push.WaitWithDefaultTimeout()
+		Expect(push).Should(ExitCleanly())
+
+		digestBytes, err := os.ReadFile(digestFile)
+		Expect(err).ToNot(HaveOccurred())
+		pushedDigest := string(digestBytes)
+		Expect(pushedDigest).To(HavePrefix("sha256:"))
+		Expect(pushedDigest).ToNot(Equal(localDigest), "compression should yield a different registry digest")
+
+		// `podman image inspect` must now report the registry digest, without
+		// re-pulling the image.
+		inspect := podmanTest.Podman([]string{"image", "inspect", "--format={{.Digest}}", imageRef})
+		inspect.WaitWithDefaultTimeout()
+		Expect(inspect).Should(ExitCleanly())
+		Expect(inspect.OutputToString()).To(Equal(pushedDigest))
+
+		// `podman images --digests` must show the same registry digest.
+		images := podmanTest.Podman([]string{"images", "--digests", "--format={{.Digest}}", imageRef})
+		images.WaitWithDefaultTimeout()
+		Expect(images).Should(ExitCleanly())
+		Expect(images.OutputToString()).To(ContainSubstring(pushedDigest))
+
+		// ... and RepoDigests must include it so the image is resolvable by
+		// the registry digest.
+		repoDigests := podmanTest.Podman([]string{"image", "inspect", "--format={{.RepoDigests}}", imageRef})
+		repoDigests.WaitWithDefaultTimeout()
+		Expect(repoDigests).Should(ExitCleanly())
+		Expect(repoDigests.OutputToString()).To(ContainSubstring(imageRef + "@" + pushedDigest))
+	})
+
 	It("podman push from local storage with nothing-allowed signature policy", func() {
 		SkipIfRemote("Remote push does not support dir transport")
 		denyAllPolicy := filepath.Join(INTEGRATION_ROOT, "test/deny.json")

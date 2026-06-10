@@ -120,6 +120,16 @@ func (i *Image) Inspect(ctx context.Context, options *InspectOptions) (*ImageDat
 		}
 	}
 
+	// If the image was pushed to a registry, prefer the digest the registry
+	// reported (which can differ from the local one due to compression) so
+	// that the inspected digest matches the remote.
+	displayDigest := i.Digest()
+	if pushedDigest, err := i.RecordedPushDigest(); err != nil {
+		return nil, err
+	} else if pushedDigest != "" {
+		displayDigest = pushedDigest
+	}
+
 	data := &ImageData{
 		ID:           i.ID(),
 		RepoTags:     repoTags,
@@ -132,7 +142,7 @@ func (i *Image) Inspect(ctx context.Context, options *InspectOptions) (*ImageDat
 		Version:      info.DockerVersion,
 		Size:         size,
 		VirtualSize:  size, // NOTE: same as size. Inherited from Docker where it's scheduled for deprecation.
-		Digest:       i.Digest(),
+		Digest:       displayDigest,
 		Labels:       info.Labels,
 		RootFS: &RootFS{
 			Type:   ociImage.RootFS.Type,
